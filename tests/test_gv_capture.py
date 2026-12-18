@@ -231,6 +231,31 @@ def video_device_is_discovered():
 
 
 @check
+def preview_device_is_discovered():
+    """The loopback is followed too: /dev/video0 is often a webcam or renumbered."""
+    with patch(PREVIEW="/dev/video1", PREVIEW_USER=True, owner=gv):
+        assert gv.resolve_preview() == "/dev/video1"  # explicit GV_PREVIEW: not probed
+    with patch(PREVIEW="", owner=gv):
+        assert gv.resolve_preview() == ""  # disabled stays disabled
+    infos = {"/dev/video0": "Card type: C270 HD WEBCAM\nDriver name: uvcvideo",
+             "/dev/video2": "Driver name: v4l2 loopback\nCard type: OBS Virtual Camera"}
+    with patch(PREVIEW="/dev/video0", PREVIEW_USER=False, owner=gv), \
+         patch(owner=gv.shutil, which=lambda t: "/usr/bin/" + t), \
+         patch(owner=gv.glob, glob=lambda _p: list(infos)), \
+         patch(owner=gv, v4l2_info=lambda d: infos.get(d, "")):
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            assert gv.resolve_preview() == "/dev/video2"
+        assert "preview device /dev/video2" in out.getvalue(), out.getvalue()
+    with patch(PREVIEW="/dev/video0", PREVIEW_USER=False, owner=gv), \
+         patch(owner=gv.shutil, which=lambda t: "/usr/bin/" + t), \
+         patch(owner=gv.glob, glob=lambda _p: []), \
+         patch(owner=gv, v4l2_info=lambda d: "Card type: webcam"):
+        with patch(PREVIEW="/dev/video0", owner=gv):
+            assert gv.resolve_preview() == "/dev/video0"
+
+
+@check
 def check_space_thresholds():
     Du = namedtuple("Du", "total used free")
     gib = 2 ** 30
@@ -629,7 +654,7 @@ def main_happy_path_finalizes():
                  patch(owner=gv.subprocess, Popen=popen, run=run), \
                  patch(owner=gv.time, sleep=lambda _s: None), \
                  patch(owner=gv, check_space=lambda _p: None,
-                       resolve_video=lambda: gv.VIDEO,
+                       resolve_video=lambda: gv.VIDEO, resolve_preview=lambda: gv.PREVIEW,
                        audio_source=lambda: "src", default_sink=lambda: ("default", None),
                        media_duration=lambda _p: 6.0, audio_peak=lambda _p, _a: -20.0):
                 printed = io.StringIO()
@@ -662,7 +687,7 @@ def main_reports_nothing_written():
                        run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")), \
                  patch(owner=gv.time, sleep=lambda _s: None), \
                  patch(owner=gv, check_space=lambda _p: None,
-                       resolve_video=lambda: gv.VIDEO,
+                       resolve_video=lambda: gv.VIDEO, resolve_preview=lambda: gv.PREVIEW,
                        audio_source=lambda: "src",
                        default_sink=lambda: ("default", None),
                        media_duration=lambda _p: 6.0, audio_peak=lambda _p, _a: -20.0):
@@ -693,7 +718,7 @@ def main_deletes_header_only_mkv():
                        run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")), \
                  patch(owner=gv.time, sleep=lambda _s: None), \
                  patch(owner=gv, check_space=lambda _p: None,
-                       resolve_video=lambda: gv.VIDEO,
+                       resolve_video=lambda: gv.VIDEO, resolve_preview=lambda: gv.PREVIEW,
                        audio_source=lambda: "src",
                        default_sink=lambda: ("default", None),
                        media_duration=lambda _p: 6.0, audio_peak=lambda _p, _a: -20.0):
@@ -714,7 +739,7 @@ def main_refuses_existing_output():
         sys.argv = ["gv-capture.py", str(out)]
         try:
             with patch(VIDEO=str(device), PREVIEW="/dev/nope", owner=gv), \
-                 patch(owner=gv, resolve_video=lambda: gv.VIDEO), \
+                 patch(owner=gv, resolve_video=lambda: gv.VIDEO, resolve_preview=lambda: gv.PREVIEW), \
                  patch(owner=gv.shutil, which=lambda t: "/usr/bin/" + t):
                 assert "already exists" in expect_exit(1, gv.main)
             assert out.read_bytes() == b"mine"  # untouched

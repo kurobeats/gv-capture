@@ -24,7 +24,8 @@ import time
 
 VIDEO_USER = "GV_VIDEO" in os.environ  # explicit config beats discovery
 VIDEO = os.environ.get("GV_VIDEO", "/dev/video3")
-PREVIEW = os.environ["GV_PREVIEW"] if "GV_PREVIEW" in os.environ else "/dev/video0"
+PREVIEW_USER = "GV_PREVIEW" in os.environ
+PREVIEW = os.environ["GV_PREVIEW"] if PREVIEW_USER else "/dev/video0"
 AUDIO = os.environ.get(
     "GV_AUDIO",
     "alsa_input.usb-I-O_DATA_I-O_DATA_GV-USB2_000000000000001-02.stereo-fallback")
@@ -55,6 +56,7 @@ def mono_args(channels):
 
 GEO_RE = re.compile(r"Width/Height\s*:\s*(\d+)/(\d+)")
 GV_CARD_RE = re.compile(r"GV-?USB2", re.I)  # driver: gvusb2, card: GV-USB2
+LOOPBACK_RE = re.compile(r"v4l2 ?loopback", re.I)  # driver name, spaced either way
 
 
 def die(msg, code=1):
@@ -195,6 +197,27 @@ def resolve_video():
               file=sys.stderr)
         return found[0]
     return VIDEO  # no GV-USB2 anywhere: keep the config and let preflight explain
+
+
+def resolve_preview():
+    """The loopback node: the configured one, else the only v4l2loopback one.
+
+    The default /dev/video0 is often a webcam instead (or the loopback sits
+    elsewhere because the capture card took lower numbers); a non-loopback node
+    only makes ffmpeg die, so follow the card type rather than the name.
+    """
+    if PREVIEW_USER or not PREVIEW or not shutil.which("v4l2-ctl"):
+        return PREVIEW  # explicit, disabled, or unprobed: the config decides
+    if LOOPBACK_RE.search(v4l2_info(PREVIEW)):
+        return PREVIEW
+    found = [d for d in sorted(glob.glob("/dev/video[0-9]*"),
+                               key=lambda p: int(re.search(r"\d+$", p).group()))
+             if LOOPBACK_RE.search(v4l2_info(d))]
+    if found:
+        print(f"note: using preview device {found[0]} ({PREVIEW} is not a loopback)",
+              file=sys.stderr)
+        return found[0]
+    return PREVIEW  # no loopback anywhere: keep the config, "no preview" handles it
 
 
 def preflight(out):
@@ -403,9 +426,10 @@ def main():
     if out is None:
         out = str(Path.home() / "Videos" / f"gv-{time.strftime('%Y%m%d-%H%M%S')}.mkv")
 
-    global VIDEO
+    global VIDEO, PREVIEW
     desktop_env()  # before any pactl probe: over ssh PulseAudio needs the session env
     VIDEO = resolve_video()
+    PREVIEW = resolve_preview()
     preflight(out)
     src = audio_source()
     monitor, monitor_note = default_sink()
