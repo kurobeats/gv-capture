@@ -6,6 +6,7 @@ usage: gv-capture.py [outfile.mkv] [PAL|NTSC] [mono]
   - stop = Ctrl-C, SIGTERM, SIGHUP or close the preview window; the mkv is finalized cleanly
   - outputs: mkv file, plus raw UYVY -> v4l2loopback /dev/video0 for the preview window
   - the audio monitor is its own ffmpeg, so its death never stops the recording
+  - the capture device is discovered from /dev; GV_VIDEO names one explicitly
   - env: GV_VIDEO, GV_PREVIEW, GV_AUDIO, GV_SINK (monitor sink; default = pulse's default)
 
 exit: 0 = finalized and the mkv is non-empty, 1 = refused to start / capture failed,
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import time
 
+VIDEO_USER = "GV_VIDEO" in os.environ  # explicit config beats discovery
 VIDEO = os.environ.get("GV_VIDEO", "/dev/video3")
 PREVIEW = os.environ["GV_PREVIEW"] if "GV_PREVIEW" in os.environ else "/dev/video0"
 AUDIO = os.environ.get(
@@ -52,6 +54,7 @@ def mono_args(channels):
     return []  # already mono: nothing to mix
 
 GEO_RE = re.compile(r"Width/Height\s*:\s*(\d+)/(\d+)")
+GV_CARD_RE = re.compile(r"GV-?USB2", re.I)  # driver: gvusb2, card: GV-USB2
 
 
 def die(msg, code=1):
@@ -89,6 +92,12 @@ def parse_geometry(fmt_dump):
     """(width, height) from `v4l2-ctl --get-fmt-video` output, or None."""
     m = GEO_RE.search(fmt_dump)
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def v4l2_info(dev):
+    r = subprocess.run(["v4l2-ctl", "-d", dev, "--info"],
+                       capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else ""
 
 
 def v4l2_fmt(dev):
@@ -163,6 +172,29 @@ def check_space(path):
     if free < 20:
         print(f"warning: only {free:.1f} GiB free on {p}; FFV1 4:2:2 uses tens of GiB/hour",
               file=sys.stderr)
+
+
+def resolve_video():
+    """The video node: the configured one, else the only GV-USB2 one on /dev.
+
+    USB renumbering (hub order, plug order, boot order) moves the card across
+    the videoN names; the audio source is already followed, so follow this too.
+    """
+    if VIDEO_USER or not shutil.which("v4l2-ctl"):
+        return VIDEO  # explicit config, or nothing to probe with: the config decides
+    if GV_CARD_RE.search(v4l2_info(VIDEO)):
+        return VIDEO
+    found = [d for d in sorted(glob.glob("/dev/video[0-9]*"),
+                               key=lambda p: int(re.search(r"\d+$", p).group()))
+             if GV_CARD_RE.search(v4l2_info(d))]
+    if found:
+        if len(found) > 1:
+            print(f"warning: several GV-USB2 video devices: {', '.join(found)}; "
+                  f"set GV_VIDEO to pick", file=sys.stderr)
+        print(f"note: using video device {found[0]} ({VIDEO} is not a GV-USB2)",
+              file=sys.stderr)
+        return found[0]
+    return VIDEO  # no GV-USB2 anywhere: keep the config and let preflight explain
 
 
 def preflight(out):
@@ -371,7 +403,9 @@ def main():
     if out is None:
         out = str(Path.home() / "Videos" / f"gv-{time.strftime('%Y%m%d-%H%M%S')}.mkv")
 
+    global VIDEO
     desktop_env()  # before any pactl probe: over ssh PulseAudio needs the session env
+    VIDEO = resolve_video()
     preflight(out)
     src = audio_source()
     monitor, monitor_note = default_sink()

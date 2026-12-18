@@ -208,6 +208,29 @@ def preflight_refuses_bad_starts():
 
 
 @check
+def video_device_is_discovered():
+    """USB renumbering moves the card across videoN; follow it like the audio source."""
+    with patch(VIDEO="/dev/video9", VIDEO_USER=True, owner=gv), \
+         patch(owner=gv.shutil, which=lambda t: "/usr/bin/" + t):
+        assert gv.resolve_video() == "/dev/video9"  # explicit GV_VIDEO: not probed
+    infos = {"/dev/video9": "Card type: USB Game Capture",
+             "/dev/video2": "Driver name: gvusb2\nCard type: GV-USB2"}
+    with patch(VIDEO="/dev/video9", VIDEO_USER=False, owner=gv), \
+         patch(owner=gv.shutil, which=lambda t: "/usr/bin/" + t), \
+         patch(owner=gv.glob, glob=lambda _p: ["/dev/video2", "/dev/video10"]), \
+         patch(owner=gv, v4l2_info=lambda d: infos.get(d, "")):
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            assert gv.resolve_video() == "/dev/video2"
+        assert "video device /dev/video2" in out.getvalue(), out.getvalue()
+    with patch(VIDEO="/dev/video9", VIDEO_USER=False, owner=gv), \
+         patch(owner=gv.shutil, which=lambda t: "/usr/bin/" + t), \
+         patch(owner=gv.glob, glob=lambda _p: ["/dev/video2"]), \
+         patch(owner=gv, v4l2_info=lambda d: "Card type: Hauppage"):
+        assert gv.resolve_video() == "/dev/video9"  # nothing to find: config decides
+
+
+@check
 def check_space_thresholds():
     Du = namedtuple("Du", "total used free")
     gib = 2 ** 30
@@ -606,6 +629,7 @@ def main_happy_path_finalizes():
                  patch(owner=gv.subprocess, Popen=popen, run=run), \
                  patch(owner=gv.time, sleep=lambda _s: None), \
                  patch(owner=gv, check_space=lambda _p: None,
+                       resolve_video=lambda: gv.VIDEO,
                        audio_source=lambda: "src", default_sink=lambda: ("default", None),
                        media_duration=lambda _p: 6.0, audio_peak=lambda _p, _a: -20.0):
                 printed = io.StringIO()
@@ -638,6 +662,7 @@ def main_reports_nothing_written():
                        run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")), \
                  patch(owner=gv.time, sleep=lambda _s: None), \
                  patch(owner=gv, check_space=lambda _p: None,
+                       resolve_video=lambda: gv.VIDEO,
                        audio_source=lambda: "src",
                        default_sink=lambda: ("default", None),
                        media_duration=lambda _p: 6.0, audio_peak=lambda _p, _a: -20.0):
@@ -668,6 +693,7 @@ def main_deletes_header_only_mkv():
                        run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")), \
                  patch(owner=gv.time, sleep=lambda _s: None), \
                  patch(owner=gv, check_space=lambda _p: None,
+                       resolve_video=lambda: gv.VIDEO,
                        audio_source=lambda: "src",
                        default_sink=lambda: ("default", None),
                        media_duration=lambda _p: 6.0, audio_peak=lambda _p, _a: -20.0):
@@ -688,6 +714,7 @@ def main_refuses_existing_output():
         sys.argv = ["gv-capture.py", str(out)]
         try:
             with patch(VIDEO=str(device), PREVIEW="/dev/nope", owner=gv), \
+                 patch(owner=gv, resolve_video=lambda: gv.VIDEO), \
                  patch(owner=gv.shutil, which=lambda t: "/usr/bin/" + t):
                 assert "already exists" in expect_exit(1, gv.main)
             assert out.read_bytes() == b"mine"  # untouched

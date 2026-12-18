@@ -21,7 +21,7 @@ with a live preview window and audio monitor, on a PipeWire/KDE desktop.
 
 Device overrides, when the names below move (udev renumbering, a different card):
 
-    GV_VIDEO=/dev/video3     # capture device (gvusb2)
+    GV_VIDEO=/dev/video3     # capture device (gvusb2); unset = discovered from /dev
     GV_PREVIEW=/dev/video0   # v4l2loopback preview sink, empty to disable
     GV_AUDIO=alsa_input...   # pulse source; falls back to another "GV-USB2" source
     GV_SINK=alsa_output...   # monitor sink; default is pulse's default sink
